@@ -52,6 +52,14 @@ class RemoteConfig {
     return _remoteConfig.getBool(keyName) && _remoteConfig.getBool('show_ads');
   }
 
+  /// Get raw bool config value
+  static bool getRawBool(String keyName) {
+    if (Admob.instance.isAdUnitDetected(keyName) == true) {
+      return false;
+    }
+    return _remoteConfig.getBool(keyName);
+  }
+
   static bool getBoolDefault(String keyName) {
     return _remoteConfig.getBool(keyName);
   }
