@@ -44,6 +44,7 @@ class CollapseBannerAdsState extends State<CollapseBannerAds> with WidgetsBindin
   BannerAd? _bannerAd;
   bool _isLoading = false;
   bool _shouldHide = false;
+  bool _isLoadingQuietly = false;
 
   Timer? _timerRefresh;
   bool isCanRefreshAd = true;
@@ -59,7 +60,7 @@ class CollapseBannerAdsState extends State<CollapseBannerAds> with WidgetsBindin
   void setIsCanRefreshAd({required bool isCan}) {
     isCanRefreshAd = isCan;
     if (isCan && isScreenShowCollapse) {
-      loadCollapseAds();
+      loadCollapseAdsQuietly();
     }
   }
 
@@ -93,12 +94,20 @@ class CollapseBannerAdsState extends State<CollapseBannerAds> with WidgetsBindin
   }
 
   Future<void> closeCollapse() async {
-    _bannerAd?.dispose();
+    final ad = _bannerAd;
+    if (mounted) {
+      setState(() {
+        _bannerAd = null;
+      });
+    } else {
+      _bannerAd = null;
+    }
+    ad?.dispose();
   }
 
   Future<void> reloadCollapse() async {
     stopRefreshTime();
-    loadCollapseAds();
+    loadCollapseAdsQuietly();
   }
 
   @override
@@ -136,10 +145,12 @@ class CollapseBannerAdsState extends State<CollapseBannerAds> with WidgetsBindin
   }
 
   loadCollapseAds() async {
+    if (!mounted) return;
     final size = await AdSize.getCurrentOrientationAnchoredAdaptiveBannerAdSize(
       MediaQuery.sizeOf(context).width.truncate(),
     );
     print('admob_ads --- collapse_banner: size = $size');
+    if (!mounted) return;
     if (size == null) {
       EventLog.logEvent('${widget.name}_fail_size_null');
       setState(() {
@@ -161,6 +172,7 @@ class CollapseBannerAdsState extends State<CollapseBannerAds> with WidgetsBindin
           'isNetwork': '${isNetwork == true}',
         },
       );
+      if (!mounted) return;
       setState(() {
         _shouldHide = true;
       });
@@ -168,19 +180,13 @@ class CollapseBannerAdsState extends State<CollapseBannerAds> with WidgetsBindin
       return;
     }
 
+    if (!mounted) return;
     setState(() {
       _isLoading = true;
       _shouldHide = false;
     });
 
-    _bannerAd?.dispose();
-
-    AdRequest adRequest = AdRequest();
-    if (widget.type == CollapseBannerType.collapsible_bottom) {
-      adRequest = AdRequest(extras: {"collapsible": "bottom"});
-    } else if (widget.type == CollapseBannerType.collapsible_top) {
-      adRequest = AdRequest(extras: {"collapsible": "top"});
-    }
+    final adRequest = _buildRequest();
     print('admob_ads --- collapse_banner: start request');
     EventLog.logEvent('${widget.name}_request');
     BannerAd(
@@ -188,16 +194,22 @@ class CollapseBannerAdsState extends State<CollapseBannerAds> with WidgetsBindin
       adUnitId: widget.idAds,
       listener: BannerAdListener(
         onAdLoaded: (ad) {
+          if (!mounted) {
+            ad.dispose();
+            return;
+          }
           if (isScreenShowCollapse) {
             print('admob_ads --- collapse_banner: onAdLoaded');
-            setState(() {
-              _bannerAd = ad as BannerAd;
-              _isLoading = false;
-            });
+            _replaceAd(ad as BannerAd);
           } else {
             print(
               'admob_ads --- collapse_banner: NOT onAdLoaded isScreenShowCollapse = $isScreenShowCollapse',
             );
+            ad.dispose();
+            setState(() {
+              _isLoading = false;
+              _shouldHide = _bannerAd == null;
+            });
           }
           widget.onAdLoaded?.call();
         },
@@ -205,10 +217,11 @@ class CollapseBannerAdsState extends State<CollapseBannerAds> with WidgetsBindin
           print('admob_ads --- collapse_banner: onAdFailedToLoad');
           EventLog.logEvent('${widget.name}_fail', parameters: {'error': error.message});
           ad.dispose();
+          if (!mounted) return;
           setState(() {
-            _bannerAd = null;
+            // còn ad cũ thì giữ lại hiển thị, không có thì ẩn
             _isLoading = false;
-            _shouldHide = true;
+            _shouldHide = _bannerAd == null;
           });
           startRefreshTime();
           widget.onAdFailedToLoad?.call();
@@ -235,16 +248,106 @@ class CollapseBannerAdsState extends State<CollapseBannerAds> with WidgetsBindin
         },
         onPaidEvent: (ad, valueMicros, precision, currencyCode) {
           print('admob_ads --- collapse_banner: onPaidEvent');
-          AdjustUtil.instance.trackRevenue(
-            network: ad.responseInfo?.loadedAdapterResponseInfo?.adSourceName,
-            revenue: valueMicros,
-            currency: currencyCode,
-            adUnitId: widget.idAds,
-            adFormat: widget.name,
-          );
+          _trackPaid(ad, valueMicros, currencyCode);
         },
       ),
       request: adRequest,
+    ).load();
+  }
+
+  AdRequest _buildRequest() {
+    if (widget.type == CollapseBannerType.collapsible_bottom) {
+      return AdRequest(extras: {"collapsible": "bottom"});
+    } else if (widget.type == CollapseBannerType.collapsible_top) {
+      return AdRequest(extras: {"collapsible": "top"});
+    }
+    return AdRequest();
+  }
+
+  void _trackPaid(Ad ad, double valueMicros, String currencyCode) {
+    AdjustUtil.instance.trackRevenue(
+      network: ad.responseInfo?.loadedAdapterResponseInfo?.adSourceName,
+      revenue: valueMicros,
+      currency: currencyCode,
+      adUnitId: widget.idAds,
+      adFormat: widget.name,
+    );
+  }
+
+  /// Thay ad đang hiển thị bằng [newAd], ad cũ chỉ bị huỷ sau khi frame mới render xong
+  void _replaceAd(BannerAd newAd) {
+    final oldAd = _bannerAd;
+    setState(() {
+      _bannerAd = newAd;
+      _isLoading = false;
+      _shouldHide = false;
+    });
+    if (oldAd != null && !identical(oldAd, newAd)) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => oldAd.dispose());
+    }
+  }
+
+  /// reload ngầm: giữ banner cũ cho tới khi có banner mới, lỗi thì giữ nguyên banner cũ
+  loadCollapseAdsQuietly() async {
+    // chưa có ad nào đang hiển thị -> load bình thường
+    if (_bannerAd == null) {
+      if (!_isLoading) loadCollapseAds();
+      return;
+    }
+    if (_isLoadingQuietly || !mounted) return;
+    _isLoadingQuietly = true;
+
+    final size = await AdSize.getCurrentOrientationAnchoredAdaptiveBannerAdSize(
+      MediaQuery.sizeOf(context).width.truncate(),
+    );
+    if (!mounted || size == null || !await canShowAds()) {
+      print('admob_ads --- collapse_banner: Quietly - skip reload, keep current banner');
+      _isLoadingQuietly = false;
+      return;
+    }
+
+    print('admob_ads --- collapse_banner: Quietly - start request');
+    EventLog.logEvent('${widget.name}_request');
+    BannerAd(
+      size: size,
+      adUnitId: widget.idAds,
+      listener: BannerAdListener(
+        onAdLoaded: (ad) {
+          _isLoadingQuietly = false;
+          if (!mounted || !isScreenShowCollapse) {
+            print(
+              'admob_ads --- collapse_banner: Quietly - NOT onAdLoaded isScreenShowCollapse = $isScreenShowCollapse',
+            );
+            ad.dispose();
+            return;
+          }
+          print('admob_ads --- collapse_banner: Quietly - onAdLoaded');
+          _replaceAd(ad as BannerAd);
+          widget.onAdLoaded?.call();
+        },
+        onAdFailedToLoad: (ad, error) {
+          print('admob_ads --- collapse_banner: Quietly - onAdFailedToLoad, keep current banner');
+          _isLoadingQuietly = false;
+          EventLog.logEvent('${widget.name}_fail', parameters: {'error': error.message});
+          ad.dispose();
+        },
+        onAdImpression: (ad) {
+          print('admob_ads --- collapse_banner: Quietly - onAdImpression');
+          startRefreshTime();
+          widget.onAdImpression?.call();
+          EventLog.logEvent('${widget.name}_view');
+        },
+        onAdClicked: (ad) {
+          print('admob_ads --- collapse_banner: Quietly - onAdClicked');
+          widget.onAdClicked?.call();
+          EventLog.logEvent('${widget.name}_click');
+        },
+        onPaidEvent: (ad, valueMicros, precision, currencyCode) {
+          print('admob_ads --- collapse_banner: Quietly - onPaidEvent');
+          _trackPaid(ad, valueMicros, currencyCode);
+        },
+      ),
+      request: _buildRequest(),
     ).load();
   }
 
@@ -259,7 +362,7 @@ class CollapseBannerAdsState extends State<CollapseBannerAds> with WidgetsBindin
     _timerRefresh = Timer.periodic(Duration(seconds: widget.refreshSec), (timer) {
       if (isCanRefreshAd && isScreenShowCollapse) {
         print('admob_ads --- collapse_banner: RefreshSec - ${widget.refreshSec} Done');
-        loadCollapseAds();
+        loadCollapseAdsQuietly();
       } else {
         print(
           'admob_ads --- collapse_banner: Can not refresh ad isCanRefreshAd = $isCanRefreshAd , isScreenShowCollapse = $isScreenShowCollapse',

@@ -270,20 +270,22 @@ class _NativeAdsState extends State<NativeAds> with WidgetsBindingObserver {
 
           logNativeMediation(ad: ad, nameAds: '${widget.name} Quietly');
 
-          if (mounted) {
-            WidgetsBinding.instance.addPostFrameCallback((timeStamp) {
-              setState(() {
-                _nativeAd = newAd;
-                _isLoading = false;
-                _shouldHide = false;
-              });
-            });
+          if (!mounted) {
+            newAd.dispose();
+            return;
           }
 
-          Future.microtask(() {
-            oldAd?.dispose();
+          setState(() {
+            _nativeAd = newAd;
+            _isLoading = false;
+            _shouldHide = false;
           });
-          print('admob_ads --- native_ads: ${widget.name} Quietly - onAdLoaded $_nativeAd');
+
+          // chỉ huỷ ad cũ sau khi frame mới (với ad mới) đã render xong
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (oldAd != null && !identical(oldAd, newAd)) oldAd.dispose();
+          });
+          print('admob_ads --- native_ads: ${widget.name} Quietly - onAdLoaded $newAd');
         },
         onAdFailedToLoad: (ad, error) {
           print('admob_ads --- native_ads: ${widget.name} Quietly - onAdFailedToLoad');

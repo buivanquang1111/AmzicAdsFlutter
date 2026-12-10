@@ -43,6 +43,7 @@ class _BannerAdsState extends State<BannerAds> with WidgetsBindingObserver {
   BannerAd? _bannerAd;
   bool _isLoading = false;
   bool _shouldHide = false;
+  bool _isLoadingQuietly = false;
 
   Timer? _timerRefresh;
   bool isCanRefreshAd = true;
@@ -59,7 +60,9 @@ class _BannerAdsState extends State<BannerAds> with WidgetsBindingObserver {
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    stopRefreshTime();
     _bannerAd?.dispose();
+    _bannerAd = null;
     super.dispose();
   }
 
@@ -88,38 +91,27 @@ class _BannerAdsState extends State<BannerAds> with WidgetsBindingObserver {
 
     if (_bannerAd != null) {
       return Container(
+        key: Key('${widget.name}_${_bannerAd.hashCode}'),
         decoration: BoxDecoration(
           border: Border(top: BorderSide(color: Colors.black, width: 1)),
         ),
         child: SizedBox(
           width: _bannerAd!.size.width.toDouble(),
           height: _bannerAd!.size.height.toDouble(),
-          child: AdWidget(ad: _bannerAd!),
+          child: AdWidget(key: ValueKey('${widget.name}_${_bannerAd.hashCode}'), ad: _bannerAd!),
         ),
       );
     }
     return const SizedBox.shrink();
   }
 
-  loadAds() async {
-    final size = await AdSize.getCurrentOrientationAnchoredAdaptiveBannerAdSize(
-      MediaQuery.sizeOf(context).width.truncate(),
-    );
-    print('admob_ads --- banner_ads: size= $size');
-    if (size == null) {
-      setState(() {
-        _shouldHide = true;
-      });
-      EventLog.logEvent('${widget.name}_fail_size_null');
-      widget.onAdDisable?.call();
-      return;
-    }
+  Future<bool> _canRequestAds() async {
     bool? isNetwork = await Admob.instance.isNetworkActive();
-    if (widget.config == false ||
-        ConsentManager.instance.canRequestAds == false ||
-        Admob.instance.isShowAllAds == false ||
-        isNetwork == false) {
-      print('admob_ads --- banner_ads: hide banner');
+    final canRequest = widget.config &&
+        ConsentManager.instance.canRequestAds &&
+        Admob.instance.isShowAllAds &&
+        isNetwork != false;
+    if (!canRequest) {
       EventLog.logEvent(
         '${widget.name}_not_request',
         parameters: {
@@ -129,12 +121,59 @@ class _BannerAdsState extends State<BannerAds> with WidgetsBindingObserver {
           'isNetwork': '${isNetwork == true}',
         },
       );
+    }
+    return canRequest;
+  }
+
+  /// Thay ad đang hiển thị bằng [newAd], ad cũ chỉ bị huỷ sau khi frame mới render xong
+  void _replaceAd(BannerAd newAd) {
+    final oldAd = _bannerAd;
+    setState(() {
+      _bannerAd = newAd;
+      _isLoading = false;
+      _shouldHide = false;
+    });
+    if (oldAd != null && !identical(oldAd, newAd)) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => oldAd.dispose());
+    }
+  }
+
+  void _trackPaid(Ad ad, double valueMicros, String currencyCode) {
+    AdjustUtil.instance.trackRevenue(
+      network: ad.responseInfo?.loadedAdapterResponseInfo?.adSourceName,
+      revenue: valueMicros,
+      currency: currencyCode,
+      adUnitId: widget.idAds,
+      adFormat: widget.name,
+    );
+  }
+
+  /// load lần đầu: hiển thị shimmer, lỗi thì ẩn banner
+  loadAds() async {
+    if (!mounted) return;
+    final size = await AdSize.getCurrentOrientationAnchoredAdaptiveBannerAdSize(
+      MediaQuery.sizeOf(context).width.truncate(),
+    );
+    print('admob_ads --- banner_ads: size= $size');
+    if (!mounted) return;
+    if (size == null) {
+      setState(() {
+        _shouldHide = true;
+      });
+      EventLog.logEvent('${widget.name}_fail_size_null');
+      widget.onAdDisable?.call();
+      return;
+    }
+    if (!await _canRequestAds()) {
+      print('admob_ads --- banner_ads: hide banner');
+      if (!mounted) return;
       setState(() {
         _shouldHide = true;
       });
       widget.onAdDisable?.call();
       return;
     }
+    if (!mounted) return;
 
     setState(() {
       _isLoading = true;
@@ -148,21 +187,30 @@ class _BannerAdsState extends State<BannerAds> with WidgetsBindingObserver {
       listener: BannerAdListener(
         onAdLoaded: (ad) {
           print('admob_ads --- banner_ads: onAdLoaded');
-          setState(() {
-            _bannerAd = ad as BannerAd;
-            _isLoading = false;
-          });
+          if (!mounted) {
+            ad.dispose();
+            return;
+          }
+          _replaceAd(ad as BannerAd);
           widget.onAdLoaded?.call();
         },
         onAdFailedToLoad: (ad, error) {
           print('admob_ads --- banner_ads: onAdFailedToLoad');
           EventLog.logEvent('${widget.name}_fail', parameters: {'error': error.message});
           ad.dispose();
-          setState(() {
-            _bannerAd = null;
-            _isLoading = false;
-            _shouldHide = true;
-          });
+          if (!mounted) return;
+          if (_bannerAd != null) {
+            // vẫn còn ad cũ -> giữ lại hiển thị
+            setState(() {
+              _isLoading = false;
+              _shouldHide = false;
+            });
+          } else {
+            setState(() {
+              _isLoading = false;
+              _shouldHide = true;
+            });
+          }
           startRefreshTime();
           widget.onAdFailedToLoad?.call();
         },
@@ -188,13 +236,67 @@ class _BannerAdsState extends State<BannerAds> with WidgetsBindingObserver {
         },
         onPaidEvent: (ad, valueMicros, precision, currencyCode) {
           print('admob_ads --- banner_ads: onPaidEvent');
-          AdjustUtil.instance.trackRevenue(
-            network: ad.responseInfo?.loadedAdapterResponseInfo?.adSourceName,
-            revenue: valueMicros,
-            currency: currencyCode,
-            adUnitId: widget.idAds,
-            adFormat: widget.name,
-          );
+          _trackPaid(ad, valueMicros, currencyCode);
+        },
+      ),
+      request: const AdRequest(),
+    ).load();
+  }
+
+  /// reload ngầm: giữ banner cũ cho tới khi có banner mới, lỗi thì giữ nguyên banner cũ
+  loadAdsQuietly() async {
+    // chưa có ad nào đang hiển thị -> load bình thường
+    if (_bannerAd == null) {
+      if (!_isLoading) loadAds();
+      return;
+    }
+    if (_isLoadingQuietly || !mounted) return;
+    _isLoadingQuietly = true;
+
+    final size = await AdSize.getCurrentOrientationAnchoredAdaptiveBannerAdSize(
+      MediaQuery.sizeOf(context).width.truncate(),
+    );
+    if (!mounted || size == null || !await _canRequestAds()) {
+      print('admob_ads --- banner_ads: Quietly - skip reload, keep current banner');
+      _isLoadingQuietly = false;
+      return;
+    }
+
+    print('admob_ads --- banner_ads: Quietly - start request');
+    EventLog.logEvent('${widget.name}_request');
+    BannerAd(
+      size: size,
+      adUnitId: widget.idAds,
+      listener: BannerAdListener(
+        onAdLoaded: (ad) {
+          print('admob_ads --- banner_ads: Quietly - onAdLoaded');
+          _isLoadingQuietly = false;
+          if (!mounted) {
+            ad.dispose();
+            return;
+          }
+          _replaceAd(ad as BannerAd);
+          widget.onAdLoaded?.call();
+        },
+        onAdFailedToLoad: (ad, error) {
+          print('admob_ads --- banner_ads: Quietly - onAdFailedToLoad, keep current banner');
+          _isLoadingQuietly = false;
+          EventLog.logEvent('${widget.name}_fail', parameters: {'error': error.message});
+          ad.dispose();
+        },
+        onAdImpression: (ad) {
+          print('admob_ads --- banner_ads: Quietly - onAdImpression');
+          widget.onAdImpression?.call();
+          EventLog.logEvent('${widget.name}_view');
+        },
+        onAdClicked: (ad) {
+          print('admob_ads --- banner_ads: Quietly - onAdClicked');
+          widget.onAdClicked?.call();
+          EventLog.logEvent('${widget.name}_click');
+        },
+        onPaidEvent: (ad, valueMicros, precision, currencyCode) {
+          print('admob_ads --- banner_ads: Quietly - onPaidEvent');
+          _trackPaid(ad, valueMicros, currencyCode);
         },
       ),
       request: const AdRequest(),
@@ -202,7 +304,7 @@ class _BannerAdsState extends State<BannerAds> with WidgetsBindingObserver {
   }
 
   void startRefreshTime() {
-    if (widget.refreshSec == 0) {
+    if (widget.refreshSec == 0 || !mounted) {
       return;
     }
     stopRefreshTime();
@@ -210,7 +312,7 @@ class _BannerAdsState extends State<BannerAds> with WidgetsBindingObserver {
     _timerRefresh = Timer.periodic(Duration(seconds: widget.refreshSec), (timer) {
       if (isCanRefreshAd) {
         print('admob_ads --- banner_ads: RefreshSec - ${widget.refreshSec} Done');
-        loadAds();
+        loadAdsQuietly();
       } else {
         print('admob_ads --- banner_ads: Can not refresh ad isCanRefreshAd = $isCanRefreshAd');
       }

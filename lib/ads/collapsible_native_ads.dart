@@ -97,7 +97,12 @@ class _CollapsibleNativeAdsState extends State<CollapsibleNativeAds> with Widget
 
   void reloadNow() {
     stopRefreshTime();
-    loadAd();
+    if (_nativeAd != null && !_isLoading) {
+      // đang có ad -> reload ngầm, lỗi thì giữ ad cũ
+      loadAdsQuietly();
+    } else {
+      loadAd();
+    }
   }
 
   // Hàm tạo lớp phủ (Overlay) để có thể Click toàn bộ vùng 320px
@@ -402,36 +407,41 @@ class _CollapsibleNativeAdsState extends State<CollapsibleNativeAds> with Widget
 
           EventLog.logEvent('${widget.name}_load');
 
-          if (mounted) {
-            _removeOverlay();
-
-            WidgetsBinding.instance.addPostFrameCallback((timeStamp) {
-              setState(() {
-                _nativeAd = newAd;
-                _isLoading = false;
-                _shouldHide = false;
-
-                if (widget.isAlwaysShowCollapse) {
-                  _isExpanded = true;
-                } else {
-                  _isCurrentAdLoadedAsBig = _isExpanded;
-                }
-              });
-              _showOverlay();
-            });
+          if (!mounted) {
+            newAd.dispose();
+            return;
           }
 
-          Future.microtask(() {
-            oldAd?.dispose();
+          WidgetsBinding.instance.addPostFrameCallback((timeStamp) {
+            if (!mounted) {
+              newAd.dispose();
+              return;
+            }
+            _removeOverlay();
+            setState(() {
+              _nativeAd = newAd;
+              _isLoading = false;
+              _shouldHide = false;
+
+              if (widget.isAlwaysShowCollapse) {
+                _isExpanded = true;
+              } else {
+                _isCurrentAdLoadedAsBig = _isExpanded;
+              }
+            });
+            _showOverlay();
+
+            // chỉ huỷ ad cũ sau khi ad mới đã được gắn lên UI
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              if (oldAd != null && !identical(oldAd, newAd)) oldAd.dispose();
+            });
           });
-          print('admob_ads --- collapsible_native: ${widget.name} Quietly - onAdLoaded $_nativeAd');
+          print('admob_ads --- collapsible_native: ${widget.name} Quietly - onAdLoaded $newAd');
         },
         onAdFailedToLoad: (ad, error) {
-          print(
-            'admob_ads --- natcollapsible_nativeive_ads: ${widget.name} Quietly - onAdFailedToLoad',
-          );
+          print('admob_ads --- collapsible_native: ${widget.name} Quietly - onAdFailedToLoad');
           EventLog.logEvent('${widget.name}_fail', parameters: {'error': error.message});
-          _removeOverlay();
+          // giữ nguyên ad cũ + overlay đang hiển thị, chỉ huỷ ad tạm
           ad.dispose();
         },
         onPaidEvent: (ad, valueMicros, precision, currencyCode) {
