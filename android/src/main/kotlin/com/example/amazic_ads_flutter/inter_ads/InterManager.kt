@@ -60,6 +60,7 @@ object InterManager {
     ) {
         if (!InterstitialAdPreloader.isAdAvailable(idAds)) {
             interCallback.onAdDismissed()
+            return
         }
 
         val ad: InterstitialAd? = InterstitialAdPreloader.pollAd(idAds)

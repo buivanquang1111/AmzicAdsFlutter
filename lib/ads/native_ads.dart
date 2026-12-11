@@ -5,6 +5,7 @@ import 'package:amazic_ads_flutter/shimmer/shimmer_native_ads.dart';
 import 'package:amazic_ads_flutter/ump/consent_manager.dart';
 import 'package:amazic_ads_flutter/utils/event_log.dart';
 import 'package:amazic_ads_flutter/utils/utils.dart';
+import 'package:amazic_ads_flutter/ads/ad_refresh_guard.dart';
 import 'package:flutter/material.dart';
 import 'package:google_mobile_ads/google_mobile_ads.dart';
 import 'package:visibility_detector/visibility_detector.dart';
@@ -51,6 +52,12 @@ class _NativeAdsState extends State<NativeAds> with WidgetsBindingObserver {
   bool _shouldHide = false;
 
   Timer? _timerRefresh;
+  final AdFailureBackoff _backoff = AdFailureBackoff();
+  final Key _visibilityKey = UniqueKey();
+  bool _isVisible = false;
+
+  /// đã có kết quả của lần load đầu hay chưa
+  bool _hasLoadResult = false;
 
   @override
   void initState() {
@@ -77,14 +84,37 @@ class _NativeAdsState extends State<NativeAds> with WidgetsBindingObserver {
       stopRefreshTime();
     } else if (state == AppLifecycleState.resumed) {
       print('admob_ads --- native_ads: ${widget.name} AppLifecycleState.resumed');
-      startRefreshTime();
+      if (_hasLoadResult) startRefreshTime();
+    }
+  }
+
+  void _onVisibilityChanged(VisibilityInfo info) {
+    // VisibilityDetector có thể gọi về sau khi widget đã bị huỷ
+    if (!mounted) return;
+    final isVisible = info.visibleFraction > 0;
+    if (isVisible == _isVisible) return;
+    _isVisible = isVisible;
+    if (isVisible) {
+      print('admob_ads --- native_ads: ${widget.name} SHOW');
+      if (_hasLoadResult) startRefreshTime();
+    } else {
+      print('admob_ads --- native_ads: ${widget.name} HIDDEN');
+      stopRefreshTime();
     }
   }
 
   @override
   Widget build(BuildContext context) {
+    return VisibilityDetector(
+      key: _visibilityKey,
+      onVisibilityChanged: _onVisibilityChanged,
+      child: _buildContent(context),
+    );
+  }
+
+  Widget _buildContent(BuildContext context) {
     if (_shouldHide) {
-      return const SizedBox.shrink();
+      return adEmptyPlaceholder(canReload: widget.config && widget.refreshSec != 0);
     }
 
     if (_isLoading) {
@@ -92,26 +122,14 @@ class _NativeAdsState extends State<NativeAds> with WidgetsBindingObserver {
     }
 
     if (_nativeAd != null) {
-      return VisibilityDetector(
-        key: Key('${widget.name}_${_nativeAd.hashCode}'),
-        onVisibilityChanged: (info) {
-          if (info.visibleFraction == 0) {
-            print('admob_ads --- native_ads: ${widget.name} HIDDEN');
-            stopRefreshTime();
-          } else {
-            print('admob_ads --- native_ads: ${widget.name} SHOW');
-            startRefreshTime();
-          }
-        },
-        child: SizedBox(
-          width: MediaQuery.of(context).size.width,
-          height: widget.height,
-          child: AdWidget(key: ValueKey('${widget.name}_${_nativeAd.hashCode}'), ad: _nativeAd!),
-        ),
+      return SizedBox(
+        width: MediaQuery.of(context).size.width,
+        height: widget.height,
+        child: AdWidget(key: ValueKey('${widget.name}_${_nativeAd.hashCode}'), ad: _nativeAd!),
       );
     }
 
-    return const SizedBox.shrink();
+    return adEmptyPlaceholder(canReload: widget.config && widget.refreshSec != 0);
   }
 
   Future<bool> canShowAds() async {
@@ -135,6 +153,7 @@ class _NativeAdsState extends State<NativeAds> with WidgetsBindingObserver {
         },
       );
       if (mounted) {
+        _hasLoadResult = true;
         setState(() {
           _shouldHide = true;
         });
@@ -142,12 +161,11 @@ class _NativeAdsState extends State<NativeAds> with WidgetsBindingObserver {
       return;
     }
 
-    if (mounted) {
-      setState(() {
-        _isLoading = true;
-        _shouldHide = false;
-      });
-    }
+    if (!mounted) return;
+    setState(() {
+      _isLoading = true;
+      _shouldHide = false;
+    });
     _nativeAd?.dispose();
     print('admob_ads --- native_ads: ${widget.name} start request');
     EventLog.logEvent('${widget.name}_request');
@@ -162,23 +180,31 @@ class _NativeAdsState extends State<NativeAds> with WidgetsBindingObserver {
 
           logNativeMediation(ad: ad, nameAds: widget.name);
 
-          if (mounted) {
-            setState(() {
-              _isLoading = false;
-            });
+          if (!mounted) {
+            ad.dispose();
+            return;
           }
+          _backoff.reset();
+          _hasLoadResult = true;
+          setState(() {
+            _isLoading = false;
+          });
           widget.onAdLoaded?.call();
         },
         onAdFailedToLoad: (ad, error) {
           print('admob_ads --- native_ads: ${widget.name} onAdFailedToLoad');
           EventLog.logEvent('${widget.name}_fail', parameters: {'error': error.message});
-          if (mounted) {
-            setState(() {
-              _nativeAd = null;
-              _isLoading = false;
-              _shouldHide = true;
-            });
+          if (!mounted) {
+            ad.dispose();
+            return;
           }
+          _backoff.onFailure();
+          _hasLoadResult = true;
+          setState(() {
+            _nativeAd = null;
+            _isLoading = false;
+            _shouldHide = true;
+          });
           print('admob_ads --- native_ads: ${widget.name} onAdFailedToLoad - startRefreshTime');
           startRefreshTime();
           widget.onAdFailedToLoad?.call();
@@ -222,12 +248,18 @@ class _NativeAdsState extends State<NativeAds> with WidgetsBindingObserver {
 
   ///reload native with interval time
   void startRefreshTime() {
-    if (widget.refreshSec == 0) {
+    if (widget.refreshSec == 0 || !mounted) {
       return;
     }
     stopRefreshTime();
     print('admob_ads --- native_ads: ${widget.name} startRefreshTime');
     _timerRefresh = Timer.periodic(Duration(seconds: widget.refreshSec), (timer) {
+      if (!mounted) {
+        timer.cancel();
+        return;
+      }
+      // chỉ request khi quảng cáo đang thực sự hiển thị và không trong thời gian nghỉ
+      if (!_isVisible || !isAdRouteActive(context) || _backoff.isCoolingDown) return;
       print('admob_ads --- native_ads: ${widget.name} RefreshSec - ${widget.refreshSec} Done');
       loadAdsQuietly();
     });
@@ -255,6 +287,7 @@ class _NativeAdsState extends State<NativeAds> with WidgetsBindingObserver {
       );
       return;
     }
+    if (!mounted) return;
     late NativeAd tempAd;
 
     EventLog.logEvent('${widget.name}_request');
@@ -274,6 +307,7 @@ class _NativeAdsState extends State<NativeAds> with WidgetsBindingObserver {
             newAd.dispose();
             return;
           }
+          _backoff.reset();
 
           setState(() {
             _nativeAd = newAd;
@@ -291,6 +325,9 @@ class _NativeAdsState extends State<NativeAds> with WidgetsBindingObserver {
           print('admob_ads --- native_ads: ${widget.name} Quietly - onAdFailedToLoad');
           EventLog.logEvent('${widget.name}_fail', parameters: {'error': error.message});
           ad.dispose();
+          if (!mounted) return;
+          _backoff.onFailure();
+          startRefreshTime();
         },
         onPaidEvent: (ad, valueMicros, precision, currencyCode) {
           print('admob_ads --- native_ads: ${widget.name} Quietly - onPaidEvent');

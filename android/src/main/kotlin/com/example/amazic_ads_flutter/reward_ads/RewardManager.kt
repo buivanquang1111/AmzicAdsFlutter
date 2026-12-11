@@ -59,6 +59,7 @@ object RewardManager {
     ){
         if(!RewardedAdPreloader.isAdAvailable(idAds)){
             rewardCallback.onAdDismissed()
+            return
         }
 
         val ad: RewardedAd? = RewardedAdPreloader.pollAd(idAds)

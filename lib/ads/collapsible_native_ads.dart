@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:amazic_ads_flutter/ads/ad_refresh_guard.dart';
 import 'package:amazic_ads_flutter/shimmer/shimmer_native_ads.dart';
 import 'package:flutter/material.dart';
 import 'package:google_mobile_ads/google_mobile_ads.dart';
@@ -56,6 +57,12 @@ class _CollapsibleNativeAdsState extends State<CollapsibleNativeAds> with Widget
   bool _isCurrentAdLoadedAsBig = true; //kiểm tra quảng cáo đang hiển thị là dạng to hay nhỏ
 
   Timer? _timerRefresh;
+  final AdFailureBackoff _backoff = AdFailureBackoff();
+  final Key _visibilityKey = UniqueKey();
+  bool _isVisible = false;
+
+  /// đã có kết quả của lần load đầu hay chưa
+  bool _hasLoadResult = false;
 
   //show overlay ads
   final LayerLink _layerLink = LayerLink();
@@ -91,12 +98,13 @@ class _CollapsibleNativeAdsState extends State<CollapsibleNativeAds> with Widget
       stopRefreshTime();
     } else if (state == AppLifecycleState.resumed) {
       print('admob_ads --- collapsible_native: ${widget.name} AppLifecycleState.resumed');
-      startRefreshTime();
+      if (_hasLoadResult) startRefreshTime();
     }
   }
 
   void reloadNow() {
     stopRefreshTime();
+    _backoff.reset();
     if (_nativeAd != null && !_isLoading) {
       // đang có ad -> reload ngầm, lỗi thì giữ ad cũ
       loadAdsQuietly();
@@ -209,34 +217,45 @@ class _CollapsibleNativeAdsState extends State<CollapsibleNativeAds> with Widget
     );
   }
 
+  void _onVisibilityChanged(VisibilityInfo info) {
+    // VisibilityDetector có thể gọi về sau khi widget đã bị huỷ
+    if (!mounted) return;
+    final isVisible = info.visibleFraction > 0;
+    if (isVisible == _isVisible) return;
+    _isVisible = isVisible;
+    if (isVisible) {
+      print('admob_ads --- collapsible_native: ${widget.name} SHOW');
+      if (_hasLoadResult) startRefreshTime();
+    } else {
+      print('admob_ads --- collapsible_native: ${widget.name} HIDDEN');
+      stopRefreshTime();
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
+    return VisibilityDetector(
+      key: _visibilityKey,
+      onVisibilityChanged: _onVisibilityChanged,
+      child: _buildContent(context),
+    );
+  }
+
+  Widget _buildContent(BuildContext context) {
     if (_shouldHide) {
-      return const SizedBox.shrink();
+      return adEmptyPlaceholder(canReload: widget.config && widget.refreshSec != 0);
     }
 
     if (_isLoading) return widget.shimmer ?? ShimmerNativeAds(height: widget.smallHeight);
 
     if (_nativeAd != null) {
-      return VisibilityDetector(
-        key: Key('${widget.name}_${_nativeAd.hashCode}'),
-        onVisibilityChanged: (info) {
-          if (info.visibleFraction == 0) {
-            print('admob_ads --- collapsible_native: ${widget.name} Hidden');
-            stopRefreshTime();
-          } else {
-            print('admob_ads --- collapsible_native: ${widget.name} Show');
-            startRefreshTime();
-          }
-        },
-        child: CompositedTransformTarget(
-          link: _layerLink,
-          child: SizedBox(width: double.infinity, height: widget.smallHeight),
-        ),
+      return CompositedTransformTarget(
+        link: _layerLink,
+        child: SizedBox(width: double.infinity, height: widget.smallHeight),
       );
     }
 
-    return const SizedBox.shrink();
+    return adEmptyPlaceholder(canReload: widget.config && widget.refreshSec != 0);
   }
 
   Future<bool> canShowAds() async {
@@ -260,6 +279,7 @@ class _CollapsibleNativeAdsState extends State<CollapsibleNativeAds> with Widget
         },
       );
       if (mounted) {
+        _hasLoadResult = true;
         setState(() {
           _shouldHide = true;
         });
@@ -267,12 +287,11 @@ class _CollapsibleNativeAdsState extends State<CollapsibleNativeAds> with Widget
       return;
     }
 
-    if (mounted) {
-      setState(() {
-        _isLoading = true;
-        _shouldHide = false;
-      });
-    }
+    if (!mounted) return;
+    setState(() {
+      _isLoading = true;
+      _shouldHide = false;
+    });
     _nativeAd?.dispose();
 
     print('admob_ads --- collapsible_native: ${widget.name} start request');
@@ -290,28 +309,36 @@ class _CollapsibleNativeAdsState extends State<CollapsibleNativeAds> with Widget
         onAdLoaded: (ad) {
           print('admob_ads --- collapsible_native: ${widget.name} onAdLoaded');
           EventLog.logEvent('${widget.name}_load');
-          if (mounted) {
-            _removeOverlay();
-            setState(() {
-              _isLoading = false;
-              if (!widget.isAlwaysShowCollapse) {
-                _isCurrentAdLoadedAsBig = _isExpanded;
-              }
-            });
-            _showOverlay();
+          if (!mounted) {
+            ad.dispose();
+            return;
           }
+          _backoff.reset();
+          _hasLoadResult = true;
+          _removeOverlay();
+          setState(() {
+            _isLoading = false;
+            if (!widget.isAlwaysShowCollapse) {
+              _isCurrentAdLoadedAsBig = _isExpanded;
+            }
+          });
+          _showOverlay();
           widget.onAdLoaded?.call();
         },
         onAdFailedToLoad: (ad, error) {
           print('admob_ads --- collapsible_native: ${widget.name} onAdFailedToLoad');
           EventLog.logEvent('${widget.name}_fail', parameters: {'error': error.message});
-          if (mounted) {
-            setState(() {
-              _nativeAd = null;
-              _isLoading = false;
-              _shouldHide = true;
-            });
+          if (!mounted) {
+            ad.dispose();
+            return;
           }
+          _backoff.onFailure();
+          _hasLoadResult = true;
+          setState(() {
+            _nativeAd = null;
+            _isLoading = false;
+            _shouldHide = true;
+          });
           _removeOverlay();
           startRefreshTime();
           widget.onAdFailedToLoad?.call();
@@ -355,12 +382,18 @@ class _CollapsibleNativeAdsState extends State<CollapsibleNativeAds> with Widget
 
   ///reload native with interval time
   void startRefreshTime() {
-    if (widget.refreshSec == 0) {
+    if (widget.refreshSec == 0 || !mounted) {
       return;
     }
     stopRefreshTime();
     print('admob_ads --- collapsible_native: ${widget.name} startRefreshTime');
     _timerRefresh = Timer.periodic(Duration(seconds: widget.refreshSec), (timer) {
+      if (!mounted) {
+        timer.cancel();
+        return;
+      }
+      // chỉ request khi quảng cáo đang thực sự hiển thị và không trong thời gian nghỉ
+      if (!_isVisible || !isAdRouteActive(context) || _backoff.isCoolingDown) return;
       print(
         'admob_ads --- collapsible_native: ${widget.name} RefreshSec - ${widget.refreshSec} Done',
       );
@@ -389,6 +422,7 @@ class _CollapsibleNativeAdsState extends State<CollapsibleNativeAds> with Widget
       );
       return;
     }
+    if (!mounted) return;
     late NativeAd tempAd;
 
     EventLog.logEvent('${widget.name}_request');
@@ -417,6 +451,7 @@ class _CollapsibleNativeAdsState extends State<CollapsibleNativeAds> with Widget
               newAd.dispose();
               return;
             }
+            _backoff.reset();
             _removeOverlay();
             setState(() {
               _nativeAd = newAd;
@@ -443,6 +478,9 @@ class _CollapsibleNativeAdsState extends State<CollapsibleNativeAds> with Widget
           EventLog.logEvent('${widget.name}_fail', parameters: {'error': error.message});
           // giữ nguyên ad cũ + overlay đang hiển thị, chỉ huỷ ad tạm
           ad.dispose();
+          if (!mounted) return;
+          _backoff.onFailure();
+          startRefreshTime();
         },
         onPaidEvent: (ad, valueMicros, precision, currencyCode) {
           print('admob_ads --- collapsible_native: ${widget.name} Quietly - onPaidEvent');

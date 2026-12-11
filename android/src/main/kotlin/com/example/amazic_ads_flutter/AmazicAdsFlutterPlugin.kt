@@ -191,7 +191,7 @@ class AmazicAdsFlutterPlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
                         }
 
                         override fun onAdFailedToShow(message: String) {
-                            sendInterEvent("onFailedToShow", idAds, mapOf("error" to message))
+                            sendInterEvent("onAdFailedToShow", idAds, mapOf("error" to message))
                         }
 
                         override fun onAdImpression() {
@@ -308,7 +308,7 @@ class AmazicAdsFlutterPlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
                         }
 
                         override fun onAdFailedToShow(message: String) {
-                            sendAppOpenEvent("onFailedToShow", idAds, mapOf("error" to message))
+                            sendAppOpenEvent("onAdFailedToShow", idAds, mapOf("error" to message))
                         }
 
                         override fun onAdImpression() {
@@ -434,7 +434,7 @@ class AmazicAdsFlutterPlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
                         }
 
                         override fun onAdFailedToShow(message: String) {
-                            sendRewardEvent("onFailedToShow", idAds, mapOf("error" to message))
+                            sendRewardEvent("onAdFailedToShow", idAds, mapOf("error" to message))
                         }
 
                         override fun onAdImpression() {

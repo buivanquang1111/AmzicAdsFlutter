@@ -40,7 +40,7 @@ class CallApi {
           'admob_ads --- splash_jsonid_ad_default - json_id_timeout: ${Admob.instance.jsonIdAdsDefault}',
         );
 
-        await convertJsonIdToList(json: Admob.instance.jsonIdAdsDefault);
+        await _setIdsSafely(Admob.instance.jsonIdAdsDefault);
 
         onResponse.call();
       }
@@ -63,7 +63,7 @@ class CallApi {
           print(
             'admob_ads --- splash_jsonid_ad_normal - second = $seconds - json_id: ${response.body}',
           );
-          await convertJsonIdToList(json: response.body);
+          await _setIdsSafely(response.body);
 
           onResponse.call();
         }
@@ -75,7 +75,7 @@ class CallApi {
             'admob_ads --- splash_jsonid_ad_default - json_id1: ${Admob.instance.jsonIdAdsDefault}',
           );
 
-          await convertJsonIdToList(json: Admob.instance.jsonIdAdsDefault);
+          await _setIdsSafely(Admob.instance.jsonIdAdsDefault);
 
           onResponse.call();
         }
@@ -87,7 +87,7 @@ class CallApi {
             'admob_ads --- splash_jsonid_ad_default - json_id2: ${Admob.instance.jsonIdAdsDefault}',
           );
 
-          await convertJsonIdToList(json: Admob.instance.jsonIdAdsDefault);
+          await _setIdsSafely(Admob.instance.jsonIdAdsDefault);
 
           onResponse.call();
         }
@@ -100,9 +100,26 @@ class CallApi {
           'admob_ads --- splash_jsonid_ad_default - json_id3: ${Admob.instance.jsonIdAdsDefault}',
         );
 
-        await convertJsonIdToList(json: Admob.instance.jsonIdAdsDefault);
+        await _setIdsSafely(Admob.instance.jsonIdAdsDefault);
 
         onResponse.call();
+      }
+    }
+  }
+
+  /// Không ném lỗi ra ngoài để onResponse luôn được gọi (nếu không splash sẽ treo).
+  /// JSON hỏng thì dùng bộ ID mặc định.
+  Future<void> _setIdsSafely(String jsonIds) async {
+    try {
+      await convertJsonIdToList(json: jsonIds);
+    } catch (e) {
+      print('admob_ads --- parse json id ads error: $e');
+      EventLog.logEvent('splash_jsonid_ad_default', parameters: {'error': 'parse error'});
+      if (jsonIds == Admob.instance.jsonIdAdsDefault) return;
+      try {
+        await convertJsonIdToList(json: Admob.instance.jsonIdAdsDefault);
+      } catch (e) {
+        print('admob_ads --- parse default json id ads error: $e');
       }
     }
   }

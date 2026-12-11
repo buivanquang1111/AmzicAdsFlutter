@@ -23,9 +23,6 @@ class AppOpenManager {
 
   AppOpenAd? get mAppOpenAdSplash => _mAppOpenAdSplash;
 
-  ///biến check xem đã chuyển màn trong timeout Ads chua
-  bool isNextTimeoutAd = false;
-
   var isAdSplashFinished = false; //check show 1 ads splash => no fill => start next screen
 
   ///preload app open splash
@@ -41,33 +38,8 @@ class AppOpenManager {
     required Function(String)? onAdFailedToShow,
     required Function()? onAdDismiss,
   }) async {
-    ///timeout check 12s
-    bool adHasShown = false;
-    final timeoutCompleter = Completer<void>(); //kiểm soát timeout 12s
-
-    Future.delayed(const Duration(seconds: 20), () {
-      if (!adHasShown) {
-        print('admob_ads --- app_open_ads_splash: Timeout 20s - cancel show ads splash');
-        EventLog.logEvent('inter_splash_id_timeout');
-        Admob.instance.setFullScreenAdShowing(false);
-        if (navigatorKey.currentContext != null) {
-          closeLoadingDialog(context: navigatorKey.currentContext!);
-        }
-        timeoutCompleter.complete();
-        isNextTimeoutAd = true;
-        onAdDisable?.call();
-      }
-    });
-
-    void handleAdShown() {
-      if (!adHasShown) {
-        adHasShown = true;
-        print('admob_ads --- app_open_ads_splash: open splash đã show Xong hoặc bị False');
-        if (!timeoutCompleter.isCompleted) timeoutCompleter.complete();
-      }
-    }
-
     var isNetwork = await Admob.instance.isNetworkActive();
+    if (Admob.instance.isNextTimeout) return;
     if (config == false ||
         ConsentManager.instance.canRequestAds == false ||
         Admob.instance.isShowAllAds == false ||
@@ -76,7 +48,7 @@ class AppOpenManager {
       EventLog.logEvent(
         'open_splash_config_${config}_${ConsentManager.instance.canRequestAds}_${Admob.instance.isShowAllAds}_$isNetwork',
       );
-      handleAdShown();
+      Admob.instance.handleTimeOut();
       onAdDisable?.call();
       return;
     }
@@ -94,6 +66,8 @@ class AppOpenManager {
       adLoadCallback: AppOpenAdLoadCallback(
         onAdLoaded: (ad) {
           print('admob_ads --- app_open_ads_splash: onAdLoaded');
+          // đã load kịp -> huỷ timeout splash, quảng cáo sẽ quyết định lúc chuyển màn
+          if (!Admob.instance.isNextTimeout) Admob.instance.handleTimeOut();
           onAdLoaded?.call();
 
           setAppOpenAdSplash(ad);
@@ -112,19 +86,16 @@ class AppOpenManager {
             'open_splash_check_show',
             parameters: {
               'message':
-                  'isNextTimeoutAdSplash_${isNextTimeoutAd}',
+                  'isNextTimeoutAdSplash_${Admob.instance.isNextTimeout}',
             },
           );
           print(
-            'admob_ads --- open_splash_check_show isNextTimeoutAdSplash_${isNextTimeoutAd}',
+            'admob_ads --- open_splash_check_show isNextTimeoutAdSplash_${Admob.instance.isNextTimeout}',
           );
-          if (!isNextTimeoutAd) {
+          if (!Admob.instance.isNextTimeout) {
             showAppOpenAdsSplash(
               navigatorKey: navigatorKey,
-              onAdImpression: () {
-                handleAdShown();
-                onAdImpression?.call();
-              },
+              onAdImpression: onAdImpression,
               onAdClicked: onAdClicked,
               onAdFailedToShow: onAdFailedToShow,
               onAdDismiss: onAdDismiss,
@@ -134,8 +105,9 @@ class AppOpenManager {
         onAdFailedToLoad: (error) {
           print('admob_ads --- app_open_ads_splash: onAdFailedToLoad $error');
           EventLog.logEvent('open_splash_fail', parameters: {'error': error.message});
+          if (Admob.instance.isNextTimeout) return;
+          Admob.instance.handleTimeOut();
           Admob.instance.setFullScreenAdShowing(false);
-          handleAdShown();
           onAdFailedToLoad?.call(error.message);
           if (navigatorKey.currentContext != null) {
             closeLoadingDialog(context: navigatorKey.currentContext!);
@@ -143,9 +115,6 @@ class AppOpenManager {
         },
       ),
     );
-    print('admob_ads --- app_open_ads_splash: đợi timeout xem đã Xong hay được Huỷ chưa');
-    await timeoutCompleter.future;
-    print('admob_ads --- app_open_ads_splash: timeout ads splash đã Xong tiếp tục xử lý');
   }
 
   Future<void> showAppOpenAdsSplash({
@@ -294,7 +263,7 @@ class AppOpenManager {
             onAdClicked: (ad) {
               print('admob_ads --- app_open_ads: onAdClicked');
               onAdClicked?.call();
-              EventLog.logEvent('${name}_view');
+              EventLog.logEvent('${name}_click');
             },
           );
 
@@ -583,33 +552,8 @@ class AppOpenManager {
     Function()? onAdDismiss,
   }) async {
     isAdSplashFinished = false;
-    ///timeout check 12s
-    bool adHasShown = false;
-    final timeoutCompleter = Completer<void>(); //kiểm soát timeout 12s
-
-    Future.delayed(const Duration(seconds: 20), () {
-      if (!adHasShown) {
-        print('admob_ads --- App Open Ad preload: Timeout 20s - cancel show ads splash');
-        EventLog.logEvent('inter_splash_id_timeout');
-        Admob.instance.setFullScreenAdShowing(false);
-        if (navigatorKey.currentContext != null) {
-          closeLoadingDialog(context: navigatorKey.currentContext!);
-        }
-        timeoutCompleter.complete();
-        isNextTimeoutAd = true;
-        onAdDisable?.call();
-      }
-    });
-
-    void handleAdShown() {
-      if (!adHasShown) {
-        adHasShown = true;
-        print('admob_ads --- App Open Ad preload: open splash đã show Xong hoặc bị False');
-        if (!timeoutCompleter.isCompleted) timeoutCompleter.complete();
-      }
-    }
-
     var isNetwork = await Admob.instance.isNetworkActive();
+    if (Admob.instance.isNextTimeout) return;
     if (config == false ||
         ConsentManager.instance.canRequestAds == false ||
         Admob.instance.isShowAllAds == false ||
@@ -618,7 +562,7 @@ class AppOpenManager {
       EventLog.logEvent(
         'open_splash_config_${config}_${ConsentManager.instance.canRequestAds}_${Admob.instance.isShowAllAds}_$isNetwork',
       );
-      handleAdShown();
+      Admob.instance.handleTimeOut();
       onAdDisable?.call();
       return;
     }
@@ -633,17 +577,15 @@ class AppOpenManager {
     final adsPlatform = AmazicAdsFlutterPlatform.instance;
     adsPlatform.onAdLoaded = (id) {
       print('admob_ads --- App Open Ad preload: onAdLoaded');
+      if (!Admob.instance.isNextTimeout) Admob.instance.handleTimeOut();
       onAdLoaded?.call();
 
-      if (!isNextTimeoutAd && !isAdSplashFinished) {
+      if (!Admob.instance.isNextTimeout && !isAdSplashFinished) {
         isAdSplashFinished = true;
         showAppOpenSplashApPreload(
           navigatorKey: navigatorKey,
           idAds: idAds,
-          onAdImpression: () {
-            handleAdShown();
-            onAdImpression?.call();
-          },
+          onAdImpression: onAdImpression,
           onAdClicked: onAdClicked,
           onAdFailedToShow: onAdFailedToShow,
           onAdDismiss: onAdDismiss,
@@ -654,19 +596,17 @@ class AppOpenManager {
       isAdSplashFinished = true;
       print('admob_ads --- App Open Ad preload: onAdFailedToLoad');
       EventLog.logEvent('open_splash_fal', parameters: {'error': error});
+      adsPlatform.destroyAppOpenAdPreload(idAds);
+      if (Admob.instance.isNextTimeout) return;
+      Admob.instance.handleTimeOut();
       Admob.instance.setFullScreenAdShowing(false);
-      handleAdShown();
       onAdFailedToLoad?.call(error);
       if (navigatorKey.currentContext != null) {
         closeLoadingDialog(context: navigatorKey.currentContext!);
       }
-      adsPlatform.destroyAppOpenAdPreload(idAds);
     };
 
     adsPlatform.loadAppOpenAdPreload(idAds, Admob.instance.numberPreloadSplash);
-    print('admob_ads --- App Open Ad preload: đợi timeout xem đã Xong hay được Huỷ chưa');
-    await timeoutCompleter.future;
-    print('admob_ads --- App Open Ad preload: timeout ads splash đã Xong tiếp tục xử lý');
   }
 
   Future<void> showAppOpenSplashApPreload({

@@ -61,6 +61,7 @@ object AppOpenManager {
     ) {
         if (!AppOpenAdPreloader.isAdAvailable(idAds)) {
             appOpenCallback.onAdDismissed()
+            return
         }
 
         val ad: AppOpenAd? = AppOpenAdPreloader.pollAd(idAds)

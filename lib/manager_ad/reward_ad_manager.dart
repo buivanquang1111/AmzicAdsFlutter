@@ -250,6 +250,15 @@ class RewardAdManager {
         Admob.instance.isShowAllAds == false ||
         (await Admob.instance.isNetworkActive()) == false) {
       print('admob_ads --- reward_ads: not load');
+      EventLog.logEvent(
+        '${name}_not_request',
+        parameters: {
+          'config': '$config',
+          'ump': '${ConsentManager.instance.canRequestAds}',
+          'isShowAllAds': '${Admob.instance.isShowAllAds}',
+          'isNetwork': '${await Admob.instance.isNetworkActive() == true}',
+        },
+      );
       onAdDisable?.call();
       return;
     }
@@ -258,12 +267,14 @@ class RewardAdManager {
       showLoadingDialog(context: navigatorKey.currentContext!);
     }
 
+    EventLog.logEvent('${name}_request');
     RewardedAd.load(
       adUnitId: idAds,
       request: const AdRequest(),
       rewardedAdLoadCallback: RewardedAdLoadCallback(
         onAdLoaded: (ad) {
           print('admob_ads --- reward_ads: onAdLoaded');
+          EventLog.logEvent('${name}_load');
           onAdLoaded?.call();
 
           ad.onPaidEvent = (ad, valueMicros, precision, currencyCode) {
@@ -289,6 +300,7 @@ class RewardAdManager {
             },
             onAdFailedToShowFullScreenContent: (ad, error) {
               print('admob_ads --- reward_ads: onAdFailedToShowFullScreenContent');
+              EventLog.logEvent('${name}_show_fail', parameters: {'error': error.message});
               if (navigatorKey.currentContext != null) {
                 closeLoadingDialog(context: navigatorKey.currentContext!);
               }
@@ -319,6 +331,7 @@ class RewardAdManager {
               ad.show(
                 onUserEarnedReward: (ad, reward) {
                   print('admob_ads --- reward_ads: onUserEarnedReward');
+                  EventLog.logEvent('${name}_reward');
                   onUserEarnedReward?.call();
                 },
               );
@@ -327,6 +340,7 @@ class RewardAdManager {
         },
         onAdFailedToLoad: (error) {
           print('admob_ads --- reward_ads: onAdFailedToLoad');
+          EventLog.logEvent('${name}_fail', parameters: {'error': error.message});
           Admob.instance.setFullScreenAdShowing(false);
           if (navigatorKey.currentContext != null) {
             closeLoadingDialog(context: navigatorKey.currentContext!);

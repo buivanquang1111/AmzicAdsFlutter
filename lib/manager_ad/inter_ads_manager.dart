@@ -1,4 +1,3 @@
-import 'dart:async';
 import 'package:amazic_ads_flutter/admob.dart';
 import 'package:amazic_ads_flutter/amazic_ads_flutter_platform_interface.dart';
 import 'package:amazic_ads_flutter/utils/event_log.dart';
@@ -23,12 +22,7 @@ class InterAdsManager {
 
   InterstitialAd? get mInterstitialAdSplash => _mInterstitialAdSplash;
 
-  ///biến check xem đã chuyển màn trong timeout Ads chua
-  bool isNextTimeoutAd = false;
-
   var isAdSplashFinished = false; //check show 1 ads splash => no fill => start next screen
-
-  bool isTimeDelayNativeSplash = false;
 
   bool isLoadFailInter = false; // check load fail inter splash
 
@@ -46,67 +40,10 @@ class InterAdsManager {
     Function()? onAdDismiss,
   }) async {
     isLoadFailInter = false;
-    var mesErrorLoadFail = '';
-
-    ///timeout check 12s
-    bool adHasShown = false;
-    final timeoutCompleter = Completer<void>(); //kiểm soát timeout 12s
     DateTime startTime = DateTime.now();
 
-    Future.delayed(const Duration(seconds: 20), () {
-      if (!adHasShown) {
-        print('admob_ads --- inter_ads_splash: Timeout 20s - cancel show ads splash');
-        EventLog.logEvent('inter_splash_id_timeout');
-        Admob.instance.setFullScreenAdShowing(false);
-        if (navigatorKey.currentContext != null) {
-          closeLoadingDialog(context: navigatorKey.currentContext!);
-        }
-        timeoutCompleter.complete();
-        isNextTimeoutAd = true;
-        onAdDisable?.call();
-      }
-    });
-
-    void handleAdsShown() {
-      if (!adHasShown) {
-        adHasShown = true;
-        print('admob_ads --- inter_ads_splash: inter splash đã show Xong hoặc bị False');
-        if (!timeoutCompleter.isCompleted) timeoutCompleter.complete();
-      }
-    }
-
-    //timeout 7s native splash
-    if (Admob.instance.isUseNativeSplash) {
-      Admob.instance.logEventSplashToStep(nameEvent: 'splash_start_await_7s');
-      print('admob_ads --- inter_ads_splash: start await 7s splash');
-      Future.delayed(Duration(seconds: Admob.instance.timeDelayNativeSplash), () {
-        Admob.instance.logEventSplashToStep(nameEvent: 'splash_done_await_7s');
-        print('admob_ads --- inter_ads_splash: count done 7s');
-        isTimeDelayNativeSplash = true;
-
-        _checkConditionAdSplash(
-          navigatorKey: navigatorKey,
-          idAds: idAds,
-          startTime: startTime,
-          onAdImpression: () {
-            handleAdsShown();
-            onAdImpression?.call();
-          },
-          onAdClicked: onAdClicked,
-          onAdFailedToShow: onAdFailedToShow,
-          onAdDismiss: onAdDismiss,
-          onAdFailLoad: () {
-            print('admob_ads --- Inter Ad Preload Splash: FailToLoad => onNext');
-            onAdFailedToLoad?.call(mesErrorLoadFail);
-          },
-        );
-      });
-    } else {
-      print('admob_ads --- inter_ads_splash: do not use delay 7s');
-      isTimeDelayNativeSplash = true;
-    }
-
     var isNetwork = await Admob.instance.isNetworkActive();
+    if (Admob.instance.isNextTimeout) return;
     if (config == false ||
         ConsentManager.instance.canRequestAds == false ||
         Admob.instance.isShowAllAds == false ||
@@ -115,12 +52,12 @@ class InterAdsManager {
       EventLog.logEvent(
         'inter_splash_config_${config}_${ConsentManager.instance.canRequestAds}_${Admob.instance.isShowAllAds}_$isNetwork',
       );
-      handleAdsShown();
+      Admob.instance.handleTimeOut();
       onAdDisable?.call();
       return;
     }
     print('admob_ads --- inter_ads_splash: start request');
-    if (navigatorKey.currentContext != null && !Admob.instance.isUseNativeSplash) {
+    if (navigatorKey.currentContext != null) {
       showLoadingDialog(context: navigatorKey.currentContext!);
     }
 
@@ -132,6 +69,8 @@ class InterAdsManager {
       adLoadCallback: InterstitialAdLoadCallback(
         onAdLoaded: (ad) {
           print('admob_ads --- inter_ads_splash: onAdLoaded');
+          // đã load kịp -> huỷ timeout splash, quảng cáo sẽ quyết định lúc chuyển màn
+          if (!Admob.instance.isNextTimeout) Admob.instance.handleTimeOut();
 
           logInterMediation(ad: ad, nameAds: 'Inter splash');
           onAdLoaded?.call();
@@ -151,17 +90,14 @@ class InterAdsManager {
 
           EventLog.logEvent(
             'inter_splash_check_show',
-            parameters: {'message': 'isNextTimeoutAdSplash_${isNextTimeoutAd}'},
+            parameters: {'message': 'isNextTimeoutAdSplash_${Admob.instance.isNextTimeout}'},
           );
-          print('admob_ads --- inter_splash_check_show isNextTimeoutAdSplash_$isNextTimeoutAd');
+          print('admob_ads --- inter_splash_check_show isNextTimeoutAdSplash_${Admob.instance.isNextTimeout}');
           _checkConditionAdSplash(
             navigatorKey: navigatorKey,
             idAds: idAds,
             startTime: startTime,
-            onAdImpression: () {
-              handleAdsShown();
-              onAdImpression?.call();
-            },
+            onAdImpression: onAdImpression,
             onAdClicked: onAdClicked,
             onAdFailedToShow: onAdFailedToShow,
             onAdDismiss: onAdDismiss,
@@ -169,24 +105,19 @@ class InterAdsManager {
         },
         onAdFailedToLoad: (error) {
           isLoadFailInter = true;
-          mesErrorLoadFail = error.message;
           print('admob_ads --- inter_ads_splash: onAdFailedToLoad ${error.message}');
           EventLog.logEvent('inter_splash_fail', parameters: {'error': error.message});
+          // đã qua màn splash do timeout -> bỏ qua kết quả đến muộn
+          if (Admob.instance.isNextTimeout) return;
+          Admob.instance.handleTimeOut();
           Admob.instance.setFullScreenAdShowing(false);
-          if (navigatorKey.currentContext != null && !Admob.instance.isUseNativeSplash) {
+          if (navigatorKey.currentContext != null) {
             closeLoadingDialog(context: navigatorKey.currentContext!);
           }
-          handleAdsShown();
-          if (!Admob.instance.isUseNativeSplash) {
-            onAdFailedToLoad?.call(error.message);
-          }
+          onAdFailedToLoad?.call(error.message);
         },
       ),
     );
-
-    print('admob_ads --- inter_ads_splash: đợi timeout xem đã xong hay được huỷ chưa');
-    await timeoutCompleter.future;
-    print('admob_ads --- inter_ads_splash: timeout ads splash đã xong tiếp tục xử lý');
   }
 
   void _checkConditionAdSplash({
@@ -197,26 +128,20 @@ class InterAdsManager {
     required Function()? onAdClicked,
     required Function(String)? onAdFailedToShow,
     required Function()? onAdDismiss,
-    Function()? onAdFailLoad,
   }) {
-    if (isLoadFailInter) {
-      if(onAdFailLoad != null){
-        onAdFailLoad();
-      }
-    } else {
-      if (isTimeDelayNativeSplash && !isNextTimeoutAd) {
-        // Tính tổng thời gian đã chờ
-        double totalWait = DateTime.now().difference(startTime).inMilliseconds / 1000.0;
-        print("admob_ads --- ===> TỔNG THỜI GIAN CHỜ: $totalWait giây");
+    if (isLoadFailInter) return;
+    if (!Admob.instance.isNextTimeout) {
+      // Tính tổng thời gian đã chờ
+      double totalWait = DateTime.now().difference(startTime).inMilliseconds / 1000.0;
+      print("admob_ads --- ===> TỔNG THỜI GIAN CHỜ: $totalWait giây");
 
-        showInterAdsSplash(
-          navigatorKey: navigatorKey,
-          onAdImpression: onAdImpression,
-          onAdClicked: onAdClicked,
-          onAdFailedToShow: onAdFailedToShow,
-          onAdDismiss: onAdDismiss,
-        );
-      }
+      showInterAdsSplash(
+        navigatorKey: navigatorKey,
+        onAdImpression: onAdImpression,
+        onAdClicked: onAdClicked,
+        onAdFailedToShow: onAdFailedToShow,
+        onAdDismiss: onAdDismiss,
+      );
     }
   }
 
@@ -233,7 +158,7 @@ class InterAdsManager {
         'inter_splash_show_fail',
         parameters: {"error": "mInterstitialAdSplash_null"},
       );
-      if (navigatorKey.currentContext != null && !Admob.instance.isUseNativeSplash) {
+      if (navigatorKey.currentContext != null) {
         closeLoadingDialog(context: navigatorKey.currentContext!);
       }
       Admob.instance.setFullScreenAdShowing(false);
@@ -255,7 +180,7 @@ class InterAdsManager {
       onAdFailedToShowFullScreenContent: (ad, error) {
         print('admob_ads --- inter_ads_splash: onAdFailedToShowFullScreenContent $error');
         EventLog.logEvent('inter_splash_fail', parameters: {'error': error.message});
-        if (navigatorKey.currentContext != null && !Admob.instance.isUseNativeSplash) {
+        if (navigatorKey.currentContext != null) {
           closeLoadingDialog(context: navigatorKey.currentContext!);
         }
         Admob.instance.setFullScreenAdShowing(false);
@@ -264,7 +189,7 @@ class InterAdsManager {
       },
       onAdDismissedFullScreenContent: (ad) {
         print('admob_ads --- inter_ads_splash: onAdDismissedFullScreenContent');
-        if (navigatorKey.currentContext != null && !Admob.instance.isUseNativeSplash) {
+        if (navigatorKey.currentContext != null) {
           closeLoadingDialog(context: navigatorKey.currentContext!);
         }
         Admob.instance.setFullScreenAdShowing(false);
@@ -648,71 +573,10 @@ class InterAdsManager {
   }) async {
     isAdSplashFinished = false;
     isLoadFailInter = false;
-    isNextTimeoutAd = false;
-    isTimeDelayNativeSplash = false;
-
-    var mesErrorLoadFail = '';
-
-    ///timeout check 12s
-    bool adHasShown = false;
-    final timeoutCompleter = Completer<void>(); //kiểm soát timeout 12s
     DateTime startTime = DateTime.now();
 
-    Future.delayed(const Duration(seconds: 20), () {
-      if (!adHasShown) {
-        print('admob_ads --- Inter Ad Preload Splash: Timeout 20s - cancel show ads splash');
-        EventLog.logEvent('inter_splash_id_timeout');
-        Admob.instance.setFullScreenAdShowing(false);
-        if (navigatorKey.currentContext != null) {
-          closeLoadingDialog(context: navigatorKey.currentContext!);
-        }
-        timeoutCompleter.complete();
-        isNextTimeoutAd = true;
-        onAdDisable?.call();
-      }
-    });
-
-    void handleAdsShown() {
-      if (!adHasShown) {
-        adHasShown = true;
-        print('admob_ads --- Inter Ad Preload Splash: inter splash đã show Xong hoặc bị False');
-        if (!timeoutCompleter.isCompleted) timeoutCompleter.complete();
-      }
-    }
-
-    //timeout 7s native splash
-    if (Admob.instance.isUseNativeSplash) {
-      Admob.instance.logEventSplashToStep(nameEvent: 'splash_start_await_7s');
-      print('admob_ads --- Inter Ad Preload Splash: start await 7s splash');
-      Future.delayed(Duration(seconds: Admob.instance.timeDelayNativeSplash), () {
-        Admob.instance.logEventSplashToStep(nameEvent: 'splash_done_await_7s');
-        print('admob_ads --- Inter Ad Preload Splash: count done 7s');
-        isTimeDelayNativeSplash = true;
-
-        _checkConditionAdPreloadSplash(
-          navigatorKey: navigatorKey,
-          idAds: idAds,
-          startTime: startTime,
-          onAdImpression: () {
-            handleAdsShown();
-            onAdImpression?.call();
-          },
-          onAdClicked: onAdClicked,
-          onAdFailedToShow: onAdFailedToShow,
-          onAdDismiss: onAdDismiss,
-          onAdFailToLoad: () {
-            print('admob_ads --- Inter Ad Preload Splash: FailToLoad => onNext');
-            handleAdsShown();
-            onAdFailedToLoad?.call(mesErrorLoadFail);
-          },
-        );
-      });
-    } else {
-      print('admob_ads --- Inter Ad Preload Splash: do not use delay 7s');
-      isTimeDelayNativeSplash = true;
-    }
-
     var isNetwork = await Admob.instance.isNetworkActive();
+    if (Admob.instance.isNextTimeout) return;
     if (config == false ||
         ConsentManager.instance.canRequestAds == false ||
         Admob.instance.isShowAllAds == false ||
@@ -721,11 +585,11 @@ class InterAdsManager {
       EventLog.logEvent(
         'inter_splash_config_${config}_${ConsentManager.instance.canRequestAds}_${Admob.instance.isShowAllAds}_$isNetwork',
       );
-      handleAdsShown();
+      Admob.instance.handleTimeOut();
       onAdDisable?.call();
       return;
     }
-    if (navigatorKey.currentContext != null && !Admob.instance.isUseNativeSplash) {
+    if (navigatorKey.currentContext != null) {
       showLoadingDialog(context: navigatorKey.currentContext!);
     }
 
@@ -734,24 +598,22 @@ class InterAdsManager {
     final adsPlatform = AmazicAdsFlutterPlatform.instance;
     adsPlatform.onAdLoaded = (id) {
       print('admob_ads --- Inter Ad Preload Splash: onAdLoaded');
+      if (!Admob.instance.isNextTimeout) Admob.instance.handleTimeOut();
 
       onAdLoaded?.call();
 
       EventLog.logEvent(
         'inter_splash_check_show',
-        parameters: {'message': 'isNextTimeoutAdSplash_${isNextTimeoutAd}'},
+        parameters: {'message': 'isNextTimeoutAdSplash_${Admob.instance.isNextTimeout}'},
       );
-      print('admob_ads --- inter_splash_check_show isNextTimeoutAdSplash_$isNextTimeoutAd');
+      print('admob_ads --- inter_splash_check_show isNextTimeoutAdSplash_${Admob.instance.isNextTimeout}');
 
       ///show ad splash
       _checkConditionAdPreloadSplash(
         navigatorKey: navigatorKey,
         idAds: idAds,
         startTime: startTime,
-        onAdImpression: () {
-          handleAdsShown();
-          onAdImpression?.call();
-        },
+        onAdImpression: onAdImpression,
         onAdClicked: onAdClicked,
         onAdFailedToShow: onAdFailedToShow,
         onAdDismiss: onAdDismiss,
@@ -761,28 +623,20 @@ class InterAdsManager {
     adsPlatform.onAdFailedToLoad = (id, error) {
       isAdSplashFinished = true;
       isLoadFailInter = true;
-      mesErrorLoadFail = error;
       print('admob_ads --- Inter Ad Preload Splash: onAdFailedToLoad');
       // EventLog.logEvent('inter_splash_fail', parameters: {'error': error});
+      adsPlatform.destroyInterAdPreload(idAds);
+      if (Admob.instance.isNextTimeout) return;
+      Admob.instance.handleTimeOut();
       Admob.instance.setFullScreenAdShowing(false);
-      if (navigatorKey.currentContext != null && !Admob.instance.isUseNativeSplash) {
+      if (navigatorKey.currentContext != null) {
         closeLoadingDialog(context: navigatorKey.currentContext!);
       }
-
-      if (!Admob.instance.isUseNativeSplash) {
-        handleAdsShown();
-        onAdFailedToLoad?.call(error);
-      }
-
-      adsPlatform.destroyInterAdPreload(idAds);
+      onAdFailedToLoad?.call(error);
     };
 
     print('admob_ads --- Inter Ad Preload Splash: load inter splash');
     adsPlatform.loadInterAdPreload(idAds, Admob.instance.numberPreloadSplash);
-
-    print('admob_ads --- inter_ads_splash: đợi timeout xem đã xong hay được huỷ chưa');
-    await timeoutCompleter.future;
-    print('admob_ads --- inter_ads_splash: timeout ads splash đã xong tiếp tục xử lý');
   }
 
   void _checkConditionAdPreloadSplash({
@@ -793,28 +647,22 @@ class InterAdsManager {
     required Function()? onAdClicked,
     required Function(String)? onAdFailedToShow,
     required Function()? onAdDismiss,
-    Function()? onAdFailToLoad,
   }) {
-    if (isLoadFailInter) {
-      if (onAdFailToLoad != null) {
-        onAdFailToLoad();
-      }
-    } else {
-      if (isTimeDelayNativeSplash && !isNextTimeoutAd && !isAdSplashFinished) {
-        // Tính tổng thời gian đã chờ
-        double totalWait = DateTime.now().difference(startTime).inMilliseconds / 1000.0;
-        print("admob_ads --- ===> TỔNG THỜI GIAN CHỜ: $totalWait giây");
+    if (isLoadFailInter) return;
+    if (!Admob.instance.isNextTimeout && !isAdSplashFinished) {
+      // Tính tổng thời gian đã chờ
+      double totalWait = DateTime.now().difference(startTime).inMilliseconds / 1000.0;
+      print("admob_ads --- ===> TỔNG THỜI GIAN CHỜ: $totalWait giây");
 
-        isAdSplashFinished = true;
-        showInterSplashAdPreload(
-          navigatorKey: navigatorKey,
-          idAds: idAds,
-          onAdImpression: onAdImpression,
-          onAdClicked: onAdClicked,
-          onAdFailedToShow: onAdFailedToShow,
-          onAdDismiss: onAdDismiss,
-        );
-      }
+      isAdSplashFinished = true;
+      showInterSplashAdPreload(
+        navigatorKey: navigatorKey,
+        idAds: idAds,
+        onAdImpression: onAdImpression,
+        onAdClicked: onAdClicked,
+        onAdFailedToShow: onAdFailedToShow,
+        onAdDismiss: onAdDismiss,
+      );
     }
   }
 
@@ -832,7 +680,7 @@ class InterAdsManager {
     };
     adsPlatform.onAdDismissed = () {
       print('admob_ads --- Inter Ad Preload Splash: onAdDismissed');
-      if (navigatorKey.currentContext != null && !Admob.instance.isUseNativeSplash) {
+      if (navigatorKey.currentContext != null) {
         closeLoadingDialog(context: navigatorKey.currentContext!);
       }
       Admob.instance.setFullScreenAdShowing(false);
@@ -840,7 +688,7 @@ class InterAdsManager {
     };
     adsPlatform.onAdFailedToShow = (id, error) {
       print('admob_ads --- Inter Ad Preload Splash: onAdFailedToShow');
-      if (navigatorKey.currentContext != null && !Admob.instance.isUseNativeSplash) {
+      if (navigatorKey.currentContext != null) {
         closeLoadingDialog(context: navigatorKey.currentContext!);
       }
       Admob.instance.setFullScreenAdShowing(false);

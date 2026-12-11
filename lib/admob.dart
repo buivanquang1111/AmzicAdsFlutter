@@ -11,6 +11,7 @@ import 'package:amazic_ads_flutter/utils/app_lifecycle_reactor.dart';
 import 'package:amazic_ads_flutter/utils/event_log.dart';
 import 'package:amazic_ads_flutter/utils/preferences_util.dart';
 import 'package:amazic_ads_flutter/utils/remote_config.dart';
+import 'package:amazic_ads_flutter/utils/utils.dart';
 import 'package:amazic_ads_flutter/view/native_after_inter_screen.dart';
 import 'package:flutter/material.dart';
 import 'package:google_mobile_ads/google_mobile_ads.dart';
@@ -50,7 +51,7 @@ class Admob {
 
   String get eventTrackingAdjust => _eventTracking;
 
-  ///timeout check 12s
+  ///timeout màn splash
   bool isNextTimeout = false; // biến check xem đã chuyển màn trong timeout splash
   bool isTimeoutSplash = false;
   final timeoutSplashCompleter = Completer<void>();
@@ -69,7 +70,7 @@ class Admob {
   void handleTimeOut() {
     if (!isTimeoutSplash) {
       isTimeoutSplash = true;
-      print('admob_ads --- handle Timeout kết thúc check timeout Splash 12s');
+      print('admob_ads --- handle Timeout kết thúc check timeout Splash');
       if (!timeoutSplashCompleter.isCompleted) timeoutSplashCompleter.complete();
     }
   }
@@ -147,18 +148,12 @@ class Admob {
 
   int _timeLastStep = 0;
 
-  //native splash
-  int _timeDelayNativeSplash = 7;
+  ///timeout tối đa của màn splash (giây), tính cho cả UMP, lấy id và load quảng cáo
+  int _timeoutScreenSplash = 20;
 
-  setTimeDelayNativeSplash(int value) => _timeDelayNativeSplash = value;
+  setTimeoutScreenSplash(int value) => _timeoutScreenSplash = value;
 
-  int get timeDelayNativeSplash => _timeDelayNativeSplash;
-
-  bool _isUseNativeSplash = false;
-
-  setUseNativeSplash(bool value) => _isUseNativeSplash = value;
-
-  bool get isUseNativeSplash => _isUseNativeSplash;
+  int get timeoutScreenSplash => _timeoutScreenSplash;
 
   Future<void> startShowNativeAfterInter({
     required BuildContext context,
@@ -218,6 +213,17 @@ class Admob {
     required List<RemoteConfigKey> remoteConfigKeys,
     String? eventAdjustTracking,
   }) async {
+    // timeout splash và callback của quảng cáo có thể cùng gọi onNext -> chỉ cho chạy một lần
+    var isCalledNext = false;
+    void onNextOnce() {
+      if (isCalledNext) {
+        print('admob_ads --- onNext already called, ignore');
+        return;
+      }
+      isCalledNext = true;
+      onNext();
+    }
+
     ///start count time show ads
     stopWatch.start();
     _timeLastStep = DateTime.now().second;
@@ -269,7 +275,7 @@ class Admob {
       nameConfigInterSplash: nameConfigInterSplash,
       nameConfigNativeAfterInter: nameConfigNativeAfterInter,
       nameRateAoa: nameRateAoa,
-      onNext: onNext,
+      onNext: onNextOnce,
       nameIntervalBetweenInter: nameIntervalBetweenInter,
       nameIntervalFromStart: nameIntervalFromStart,
       nameIntervalInterAll: nameIntervalInterAll,
@@ -314,16 +320,22 @@ class Admob {
           });
     });
 
-    // Đợi 12 giây
-    await Future.delayed(const Duration(seconds: 12), () {
+    // Đợi hết timeout splash (mặc định 20s)
+    final timeoutSeconds = timeoutScreenSplash;
+    await Future.delayed(Duration(seconds: timeoutSeconds), () {
       if (!isTimeoutSplash) {
-        print('admob_ads --- Timeout Splash 12s');
-        EventLog.logEvent('timeout_splash_12s');
+        print('admob_ads --- Timeout Splash ${timeoutSeconds}s');
+        EventLog.logEvent('timeout_splash', parameters: {'timeout_seconds': timeoutSeconds});
         timeoutSplashCompleter.complete();
         isTimeoutSplash = true;
         isNextTimeout = true;
-        onNext();
-        print('admob_ads --- onNext Timeout Splash 12s');
+        // đóng dialog loading trước khi chuyển màn
+        if (navigatorKey.currentContext != null) {
+          closeLoadingDialog(context: navigatorKey.currentContext!);
+        }
+        appLifecycleReactor?.setOnSplashScreen(value: false);
+        onNextOnce();
+        print('admob_ads --- onNext Timeout Splash ${timeoutSeconds}s');
       }
     });
 
@@ -331,7 +343,7 @@ class Admob {
     final notFinished = taskCompleted.entries.where((e) => !e.value).map((e) => e.key).toList();
 
     if (notFinished.isNotEmpty) {
-      print('admob_ads --- ⏰ Sau 12 giây, các task chưa hoàn thành là:');
+      print('admob_ads --- ⏰ Sau timeout splash, các task chưa hoàn thành là:');
       for (var task in notFinished) {
         print('admob_ads --- ❌ Task chưa xong: $task');
       }
@@ -384,7 +396,6 @@ class Admob {
       onPostExecute: () async {
         if (ConsentManager.instance.canRequestAds) {
           logEventSplashToStep(nameEvent: 'splash_ump_done_consent');
-          handleTimeOut();
           print('admob_ads --- ✅ Done UMP, await call id ads');
           await callIdAdsDone;
           print('admob_ads --- 🚀 Continue process show ads splash');
@@ -410,6 +421,8 @@ class Admob {
             name: nameIdAdsResume,
           );
           appLifecycleReactor?.listenToAppStateChanges();
+          // đã timeout và qua màn splash trước khi tạo reactor -> vẫn cho show app open resume
+          if (isNextTimeout) appLifecycleReactor?.setOnSplashScreen(value: false);
 
           ///init ads splash
           AdHelper.init(
@@ -897,6 +910,7 @@ class Admob {
         );
       }
     } else {
+      handleTimeOut();
       Admob.instance.appLifecycleReactor?.setOnSplashScreen(value: false);
       onNext();
     }

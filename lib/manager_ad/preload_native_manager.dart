@@ -6,6 +6,8 @@ import 'package:google_mobile_ads/google_mobile_ads.dart';
 
 import '../admob.dart';
 import '../ump/consent_manager.dart';
+import '../utils/adjust_util.dart';
+import '../utils/event_log.dart';
 
 class NativeAdManager {
   static final NativeAdManager _instance = NativeAdManager._internal();
@@ -52,9 +54,19 @@ class NativeAdManager {
     print('admob_ads --- preload_native: start load $nameIdAds');
     if (!await canShowAds(config: config)) {
       print('admob_ads --- preload_native: canShowAds = false => not preload ads $nameIdAds');
+      EventLog.logEvent(
+        '${nameIdAds}_not_request',
+        parameters: {
+          'config': '$config',
+          'ump': '${ConsentManager.instance.canRequestAds}',
+          'isShowAllAds': '${Admob.instance.isShowAllAds}',
+          'isNetwork': '${await Admob.instance.isNetworkActive() == true}',
+        },
+      );
       return;
     }
 
+    EventLog.logEvent('${nameIdAds}_request');
     getLoadingSink(nameIdAds).add(true); // Báo loading bắt đầu
 
     // (Giữ nguyên logic loadAd cũ)...
@@ -65,12 +77,14 @@ class NativeAdManager {
       listener: NativeAdListener(
         onAdLoaded: (ad) {
           print('admob_ads --- preload_native: load xong $nameIdAds');
+          EventLog.logEvent('${nameIdAds}_load');
           adsCache[nameIdAds] = ad as NativeAd;
           getLoadingSink(nameIdAds).add(false); // Báo loading kết thúc
           onAdLoaded?.call();
         },
         onAdFailedToLoad: (ad, error) {
           print('admob_ads --- preload_native: load false $nameIdAds, error: ${error.message}');
+          EventLog.logEvent('${nameIdAds}_fail', parameters: {'error': error.message});
           adsCache[nameIdAds] = null;
           getLoadingSink(nameIdAds).add(false); // Báo loading kết thúc (dù lỗi)
           onAdFailed?.call(error.message);
@@ -85,6 +99,24 @@ class NativeAdManager {
           //   onAdLoaded,
           //   onAdFailed,
           // );
+        },
+        onAdImpression: (ad) {
+          print('admob_ads --- preload_native: onAdImpression $nameIdAds');
+          EventLog.logEvent('${nameIdAds}_impression');
+        },
+        onAdClicked: (ad) {
+          print('admob_ads --- preload_native: onAdClicked $nameIdAds');
+          EventLog.logEvent('${nameIdAds}_click');
+        },
+        onPaidEvent: (ad, valueMicros, precision, currencyCode) {
+          print('admob_ads --- preload_native: onPaidEvent $nameIdAds');
+          AdjustUtil.instance.trackRevenue(
+            network: ad.responseInfo?.loadedAdapterResponseInfo?.adSourceName,
+            revenue: valueMicros,
+            currency: currencyCode,
+            adUnitId: adUnitId,
+            adFormat: nameIdAds,
+          );
         },
       ),
     );
